@@ -1,0 +1,85 @@
+name: Build and release app
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['server/**', 'docs/**', '*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Read version
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(tr -d ' \r\n' < VERSION)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          if grep -q SERVER_NOT_SET app/src/main/java/com/hexrush/hexvoice/ServerConfig.kt; then
+            echo "Server address not set yet. Building to check only."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          elif gh release view "v$VER" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$VER already exists. Building to check only."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        run: >
+          gradle assembleRelease --no-daemon --stacktrace
+          -PhexVersion=${{ steps.v.outputs.version }}
+          -PhexCode=${{ github.run_number }}
+
+      - name: Sign
+        if: steps.v.outputs.exists == 'false'
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "Signing secrets are missing. See tools/publish.sh"; exit 1
+          fi
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          IN=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          OUT="HexVoice-${{ steps.v.outputs.version }}.apk"
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          "$BT/zipalign" -p -f 4 "$IN" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" \
+            --ks-key-alias hexvoice \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --out "$OUT" "$RUNNER_TEMP/aligned.apk"
+          rm -f "$RUNNER_TEMP/release.jks"
+          "$BT/apksigner" verify --print-certs "$OUT" | head -3
+
+      - name: Publish release
+        if: steps.v.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.v.outputs.version }}
+          name: HexVoice ${{ steps.v.outputs.version }}
+          body_path: RELEASE_NOTES.md
+          files: HexVoice-${{ steps.v.outputs.version }}.apk
+          prerelease: false
+          make_latest: true

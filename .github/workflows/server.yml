@@ -1,0 +1,33 @@
+name: Deploy server
+
+on:
+  push:
+    branches: [main]
+    paths: ['server/**', '.github/workflows/server.yml']
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to Cloudflare
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: server
+          secrets: |
+            TURN_KEY_ID
+            TURN_KEY_SECRET
+            METERED_APP
+            METERED_API_KEY
+            METERED_USER
+            METERED_PASS
+        env:
+          TURN_KEY_ID: ${{ secrets.TURN_KEY_ID || 'unused' }}
+          TURN_KEY_SECRET: ${{ secrets.TURN_KEY_SECRET || 'unused' }}
+          METERED_APP: ${{ secrets.METERED_APP || 'unused' }}
+          METERED_API_KEY: ${{ secrets.METERED_API_KEY || 'unused' }}
+          METERED_USER: ${{ secrets.METERED_USER || 'unused' }}
+          METERED_PASS: ${{ secrets.METERED_PASS || 'unused' }}
