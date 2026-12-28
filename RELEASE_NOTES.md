@@ -1,3 +1,3 @@
-## HexVoice 0.2.0
+## HexVoice 0.2.1
 
-- New logo, opening animation, new look, push-to-talk
+- Fix: leaving a room no longer closes the app
