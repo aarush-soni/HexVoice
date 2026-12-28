@@ -22,6 +22,7 @@ object VoiceState {
     var myMuted by mutableStateOf(false)
     var mySpeaking by mutableStateOf(false)
     var speaker by mutableStateOf(false)
+    var ptt by mutableStateOf(false)
     var peers by mutableStateOf<List<PeerInfo>>(emptyList())
 
     fun reset() {
@@ -29,6 +30,7 @@ object VoiceState {
         status = ""
         myMuted = false
         mySpeaking = false
+        ptt = false
         peers = emptyList()
     }
 }
