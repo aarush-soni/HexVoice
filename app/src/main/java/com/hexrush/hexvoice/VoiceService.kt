@@ -17,6 +17,7 @@ class VoiceService : Service() {
     companion object {
         private const val CHANNEL = "hexvoice_room"
         private const val ACTION_LEAVE = "com.hexrush.hexvoice.LEAVE"
+        private const val ACTION_MUTE = "com.hexrush.hexvoice.MUTE"
         var client: VoiceClient? = null
 
         fun join(c: Context, room: String, name: String) {
@@ -39,6 +40,10 @@ class VoiceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_LEAVE) {
             shutdown()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_MUTE) {
+            client?.setMuted(!VoiceState.myMuted)
             return START_NOT_STICKY
         }
         val room = intent?.getStringExtra("room") ?: return START_NOT_STICKY
@@ -73,11 +78,17 @@ class VoiceService : Service() {
             Intent(this, VoiceService::class.java).setAction(ACTION_LEAVE),
             PendingIntent.FLAG_IMMUTABLE
         )
+        val mute = PendingIntent.getService(
+            this, 2,
+            Intent(this, VoiceService::class.java).setAction(ACTION_MUTE),
+            PendingIntent.FLAG_IMMUTABLE
+        )
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_phone_call)
             .setContentTitle("HexVoice")
             .setContentText("In room $room")
             .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Mute / Unmute", mute).build())
             .addAction(Notification.Action.Builder(null, "Leave", leave).build())
             .setOngoing(true)
             .build()

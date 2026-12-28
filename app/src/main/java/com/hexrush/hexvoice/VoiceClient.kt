@@ -47,6 +47,7 @@ class VoiceClient(private val app: Context) {
         var level = 0.0
         var state = "connecting"
         var muted = false
+        var localMute = false
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -67,6 +68,7 @@ class VoiceClient(private val app: Context) {
     private var name = ""
     private var attempt = 0
     private var myLevel = 0.0
+    private var deaf = false
 
     @Volatile
     private var closed = false
@@ -136,8 +138,50 @@ class VoiceClient(private val app: Context) {
         post {
             val p = peers[id] ?: return@post
             p.volume = v.toDouble()
-            p.remote?.setVolume(p.volume)
+            applyVolume(p)
             publish()
+        }
+    }
+
+    private fun applyVolume(p: Peer) {
+        p.remote?.setVolume(if (deaf || p.localMute) 0.0 else p.volume)
+    }
+
+    // Silence one person for you only.
+    fun setLocalMute(id: String, mute: Boolean) {
+        post {
+            val p = peers[id] ?: return@post
+            p.localMute = mute
+            applyVolume(p)
+            publish()
+        }
+    }
+
+    // Stop hearing everyone (they can still hear you).
+    fun setDeafen(on: Boolean) {
+        post {
+            deaf = on
+            for (p in peers.values) applyVolume(p)
+            main.post { VoiceState.deafened = on }
+        }
+    }
+
+    // A short beep when someone joins or leaves.
+    private fun cue(joined: Boolean) {
+        main.post {
+            if (!VoiceState.sounds) return@post
+            try {
+                val tg = android.media.ToneGenerator(
+                    android.media.AudioManager.STREAM_VOICE_CALL, 70
+                )
+                tg.startTone(
+                    if (joined) android.media.ToneGenerator.TONE_PROP_ACK
+                    else android.media.ToneGenerator.TONE_PROP_NACK,
+                    160
+                )
+                main.postDelayed({ try { tg.release() } catch (e: Throwable) {} }, 500)
+            } catch (e: Throwable) {
+            }
         }
     }
 
@@ -302,10 +346,13 @@ class VoiceClient(private val app: Context) {
             }
             "join" -> {
                 addPeer(m.getString("id"), m.optString("name", "Player"))
+                cue(true)
                 publish()
             }
             "leave" -> {
+                val known = peers.containsKey(m.getString("id"))
                 removePeer(m.getString("id"))
+                if (known) cue(false)
                 publish()
             }
             "mute" -> {
@@ -353,7 +400,7 @@ class VoiceClient(private val app: Context) {
                     post {
                         p.remote = t
                         t.setEnabled(true)
-                        t.setVolume(p.volume)
+                        applyVolume(p)
                     }
                 }
             }
@@ -453,7 +500,7 @@ class VoiceClient(private val app: Context) {
 
     private fun publish() {
         val list = peers.values.sortedBy { it.name.lowercase() }.map {
-            PeerInfo(it.id, it.name, it.volume.toFloat(), it.level > 0.03, it.state, it.muted)
+            PeerInfo(it.id, it.name, it.volume.toFloat(), it.level > 0.03, it.state, it.muted, it.localMute)
         }
         val mine = myLevel > 0.03 && !VoiceState.myMuted
         main.post {

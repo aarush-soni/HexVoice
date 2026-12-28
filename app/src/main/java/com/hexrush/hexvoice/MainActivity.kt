@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -106,10 +107,18 @@ fun HexVoiceApp() {
     var code by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<String?>(null) }
     var splash by remember { mutableStateOf(true) }
+    var recent by remember {
+        mutableStateOf(
+            (prefs.getString("recent", "") ?: "").split(",").filter { it.isNotBlank() }
+        )
+    }
+    LaunchedEffect(Unit) { VoiceState.sounds = prefs.getBoolean("sounds", true) }
 
     fun start(room: String) {
         val n = name.trim().ifEmpty { "Player" }
-        prefs.edit().putString("name", n).apply()
+        recent = (listOf(room) + recent.filter { it != room }).take(5)
+        prefs.edit().putString("name", n)
+            .putString("recent", recent.joinToString(",")).apply()
         VoiceService.join(ctx, room, n)
     }
 
@@ -189,7 +198,14 @@ fun HexVoiceApp() {
                                         code = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(12)
                                     },
                                     onCreate = { join(newCode()) },
-                                    onJoin = { join(code) }
+                                    onJoin = { join(code) },
+                                    recent = recent,
+                                    onRecent = { join(it) },
+                                    sounds = VoiceState.sounds,
+                                    onSounds = {
+                                        VoiceState.sounds = it
+                                        prefs.edit().putBoolean("sounds", it).apply()
+                                    }
                                 )
                             }
                             Text(
@@ -288,7 +304,11 @@ private fun HomeScreen(
     code: String,
     onCode: (String) -> Unit,
     onCreate: () -> Unit,
-    onJoin: () -> Unit
+    onJoin: () -> Unit,
+    recent: List<String>,
+    onRecent: (String) -> Unit,
+    sounds: Boolean,
+    onSounds: (Boolean) -> Unit
 ) {
     Card {
         Text("YOUR NAME", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -341,6 +361,38 @@ private fun HomeScreen(
             modifier = Modifier.fillMaxWidth().height(48.dp),
             shape = RoundedCornerShape(14.dp)
         ) { Text("JOIN", fontWeight = FontWeight.Bold) }
+    }
+    if (recent.isNotEmpty()) {
+        Card {
+            Text("RECENT ROOMS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (r in recent) {
+                    OutlinedButton(
+                        onClick = { onRecent(r) },
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text(r, fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+    }
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Join and leave sounds", fontWeight = FontWeight.Bold)
+                Text(
+                    "A short beep when a friend joins or leaves.",
+                    color = Muted, fontSize = 12.sp
+                )
+            }
+            Switch(
+                checked = sounds, onCheckedChange = onSounds,
+                colors = SwitchDefaults.colors(checkedTrackColor = Crimson)
+            )
+        }
     }
     val err = VoiceState.error
     if (err != null) Text(err, color = Crimson, fontSize = 13.sp)
@@ -453,6 +505,20 @@ private fun RoomScreen() {
         ) { Text(if (VoiceState.speaker) "SPEAKER" else "HEADSET", fontWeight = FontWeight.Bold) }
     }
     Button(
+        onClick = { VoiceService.client?.setDeafen(!VoiceState.deafened) },
+        modifier = Modifier.fillMaxWidth().height(48.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (VoiceState.deafened) Crimson else Color(0xFF26262F),
+            contentColor = Color.White
+        ),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Text(
+            if (VoiceState.deafened) "DEAFENED (TAP TO HEAR AGAIN)" else "DEAFEN (STOP HEARING EVERYONE)",
+            fontWeight = FontWeight.Bold, fontSize = 13.sp
+        )
+    }
+    Button(
         onClick = { VoiceService.requestLeave(ctx) },
         modifier = Modifier.fillMaxWidth().height(50.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Crimson),
@@ -555,9 +621,16 @@ private fun PersonRow(
             }
             if (peer != null) {
                 Text(
-                    "${(peer.volume * 100).toInt()}%",
+                    if (peer.localMuted) "muted for you" else "${(peer.volume * 100).toInt()}%",
                     color = Muted, fontSize = 12.sp
                 )
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { VoiceService.client?.setLocalMute(peer.id, !peer.localMuted) },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp)
+                ) { Text(if (peer.localMuted) "UNMUTE" else "MUTE", fontSize = 11.sp) }
             }
         }
         if (peer != null) {

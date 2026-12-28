@@ -1,3 +1,3 @@
-## HexVoice 0.2.1
+## HexVoice 0.3.0
 
-- Fix: leaving a room no longer closes the app
+- Deafen, mute per person, join sounds, notification mute, recent rooms

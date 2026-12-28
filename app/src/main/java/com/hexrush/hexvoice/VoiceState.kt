@@ -10,7 +10,8 @@ class PeerInfo(
     val volume: Float = 1f,
     val speaking: Boolean = false,
     val state: String = "connecting",
-    val muted: Boolean = false
+    val muted: Boolean = false,
+    val localMuted: Boolean = false
 )
 
 // What the screen shows. Written by VoiceClient and VoiceService.
@@ -23,6 +24,8 @@ object VoiceState {
     var mySpeaking by mutableStateOf(false)
     var speaker by mutableStateOf(false)
     var ptt by mutableStateOf(false)
+    var deafened by mutableStateOf(false)
+    var sounds by mutableStateOf(true)
     var peers by mutableStateOf<List<PeerInfo>>(emptyList())
 
     fun reset() {
@@ -31,6 +34,7 @@ object VoiceState {
         myMuted = false
         mySpeaking = false
         ptt = false
+        deafened = false
         peers = emptyList()
     }
 }
