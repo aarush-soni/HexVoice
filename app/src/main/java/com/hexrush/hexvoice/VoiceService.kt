@@ -19,6 +19,7 @@ class VoiceService : Service() {
         private const val ACTION_LEAVE = "com.hexrush.hexvoice.LEAVE"
         private const val ACTION_MUTE = "com.hexrush.hexvoice.MUTE"
         var client: VoiceClient? = null
+        private var startedAt = 0L
 
         fun join(c: Context, room: String, name: String) {
             VoiceState.error = null
@@ -56,6 +57,7 @@ class VoiceService : Service() {
         } else {
             startForeground(1, n)
         }
+        startedAt = System.currentTimeMillis()
         VoiceAudio.enter(this)
         VoiceState.reset()
         VoiceState.inRoom = true
@@ -98,6 +100,12 @@ class VoiceService : Service() {
         client?.stop()
         client = null
         VoiceAudio.exit(this)
+        try {
+            val mins = (System.currentTimeMillis() - startedAt) / 60000L
+            val pr = getSharedPreferences("hexvoice", Context.MODE_PRIVATE)
+            pr.edit().putLong("minutes", pr.getLong("minutes", 0L) + mins).apply()
+        } catch (e: Throwable) {
+        }
         VoiceState.reset()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()

@@ -5,6 +5,7 @@ const MAX_MSG = 16 * 1024;
 export class Room {
   constructor(state, env) {
     this.state = state;
+    this.lastChat = new Map();
   }
 
   async fetch(req) {
@@ -20,16 +21,17 @@ export class Room {
       .replace(/[^\p{L}\p{N} ._-]/gu, "")
       .slice(0, 24) || "Player";
     const id = crypto.randomUUID().slice(0, 8);
+    const color = Math.max(0, Math.min(5, parseInt(url.searchParams.get("color") || "0", 10) || 0));
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     this.state.acceptWebSocket(server);
-    server.serializeAttachment({ id, name });
+    server.serializeAttachment({ id, name, color });
 
     const peers = existing.map((s) => s.deserializeAttachment());
     server.send(JSON.stringify({ t: "welcome", id, peers }));
     for (const s of existing) {
-      s.send(JSON.stringify({ t: "join", id, name }));
+      s.send(JSON.stringify({ t: "join", id, name, color }));
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -49,6 +51,20 @@ export class Room {
         if (s.deserializeAttachment().id === m.to) {
           s.send(JSON.stringify({ t: "signal", from: me.id, data: m.data }));
         }
+      }
+    } else if (m.t === "chat" && typeof m.text === "string") {
+      // Text chat. Never stored: sent to everyone in the room right now.
+      const text = m.text.trim().slice(0, 300);
+      const now = Date.now();
+      if (!text || now - (this.lastChat.get(me.id) || 0) < 400) return;
+      this.lastChat.set(me.id, now);
+      const out = JSON.stringify({
+        t: "chat", from: me.id, name: me.name, color: me.color || 0, text, ts: now,
+      });
+      for (const s of this.state.getWebSockets()) {
+        try {
+          s.send(out);
+        } catch (e) {}
       }
     } else if (m.t === "mute") {
       this.broadcast(ws, { t: "mute", id: me.id, muted: !!m.muted });

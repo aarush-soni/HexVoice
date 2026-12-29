@@ -58,6 +58,17 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.width
@@ -104,9 +115,11 @@ fun HexVoiceApp() {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("hexvoice", Context.MODE_PRIVATE) }
     var name by remember { mutableStateOf(prefs.getString("name", "") ?: "") }
+    var color by remember { mutableStateOf(prefs.getInt("color", 0)) }
     var code by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<String?>(null) }
     var splash by remember { mutableStateOf(true) }
+    var tab by remember { mutableStateOf(0) }
     var recent by remember {
         mutableStateOf(
             (prefs.getString("recent", "") ?: "").split(",").filter { it.isNotBlank() }
@@ -114,11 +127,22 @@ fun HexVoiceApp() {
     }
     LaunchedEffect(Unit) { VoiceState.sounds = prefs.getBoolean("sounds", true) }
 
+    fun saveRecent(list: List<String>) {
+        recent = list
+        prefs.edit().putString("recent", list.joinToString(",")).apply()
+    }
+
     fun start(room: String) {
         val n = name.trim().ifEmpty { "Player" }
-        recent = (listOf(room) + recent.filter { it != room }).take(5)
+        VoiceState.myColor = color
+        VoiceState.joinMuted = prefs.getBoolean("join_muted", false)
+        VoiceState.pttDefault = prefs.getBoolean("ptt_default", false)
+        if (prefs.getBoolean("keep_recent", true)) {
+            saveRecent((listOf(room) + recent.filter { it != room }).take(8))
+        }
         prefs.edit().putString("name", n)
-            .putString("recent", recent.joinToString(",")).apply()
+            .putInt("joined", prefs.getInt("joined", 0) + 1).apply()
+        tab = 0
         VoiceService.join(ctx, room, n)
     }
 
@@ -182,43 +206,421 @@ fun HexVoiceApp() {
                             Modifier
                                 .fillMaxSize()
                                 .statusBarsPadding()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                .imePadding()
                         ) {
-                            Header()
-                            if (VoiceState.inRoom) {
-                                RoomScreen()
-                            } else {
-                                HomeScreen(
-                                    name = name,
-                                    onName = { name = it },
-                                    code = code,
-                                    onCode = {
-                                        code = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(12)
-                                    },
-                                    onCreate = { join(newCode()) },
-                                    onJoin = { join(code) },
-                                    recent = recent,
-                                    onRecent = { join(it) },
-                                    sounds = VoiceState.sounds,
-                                    onSounds = {
-                                        VoiceState.sounds = it
-                                        prefs.edit().putBoolean("sounds", it).apply()
-                                    }
-                                )
+                            Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                                Header()
                             }
-                            Text(
-                                "Version ${Updater.installedVersion(ctx)}  ·  A Hexeck Production",
-                                color = Muted, fontSize = 11.sp,
-                                modifier = Modifier.fillMaxWidth(),
-                                textAlign = TextAlign.Center
-                            )
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                when {
+                                    tab == 1 -> Page {
+                                        ProfileScreen(
+                                            name = name,
+                                            onName = {
+                                                name = it.take(24)
+                                                prefs.edit().putString("name", name).apply()
+                                            },
+                                            color = color,
+                                            onColor = {
+                                                color = it
+                                                prefs.edit().putInt("color", it).apply()
+                                            },
+                                            prefs = prefs
+                                        )
+                                    }
+                                    tab == 2 -> Page {
+                                        SettingsScreen(
+                                            prefs = prefs,
+                                            onClearRecent = { saveRecent(emptyList()) }
+                                        )
+                                    }
+                                    VoiceState.inRoom -> RoomHost(color)
+                                    else -> Page {
+                                        HomeScreen(
+                                            name = name,
+                                            code = code,
+                                            onCode = {
+                                                code = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(12)
+                                            },
+                                            onCreate = { join(newCode()) },
+                                            onJoin = { join(code) },
+                                            recent = recent,
+                                            onRecent = { join(it) },
+                                            onDeleteRecent = { r -> saveRecent(recent.filter { it != r }) },
+                                            onClearRecent = { saveRecent(emptyList()) },
+                                            onGoProfile = { tab = 1 }
+                                        )
+                                    }
+                                }
+                            }
+                            BottomBar(tab, VoiceState.inRoom) { tab = it }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun Page(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        content()
+        Text(
+            "A Hexeck Production",
+            color = Muted, fontSize = 11.sp,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun BottomBar(tab: Int, inRoom: Boolean, onTab: (Int) -> Unit) {
+    val labels = listOf(if (inRoom) "In room" else "Voice", "Profile", "Settings")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Panel)
+            .navigationBarsPadding()
+            .height(56.dp)
+    ) {
+        for (i in labels.indices) {
+            val on = tab == i
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clickable { onTab(i) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    Modifier
+                        .width(if (on) 26.dp else 8.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            if (i == 0 && inRoom) Green else if (on) Crimson else Edge
+                        )
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    labels[i],
+                    color = if (on) Color.White else Muted,
+                    fontSize = 12.sp,
+                    fontWeight = if (on) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomHost(myColor: Int) {
+    var sub by remember { mutableStateOf(0) }
+    DisposableEffect(sub) {
+        VoiceState.chatOpen = sub == 1
+        if (sub == 1) VoiceState.unread = 0
+        onDispose { VoiceState.chatOpen = false }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier
+                .padding(horizontal = 20.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Panel)
+                .border(1.dp, Edge, RoundedCornerShape(14.dp))
+        ) {
+            SubTab("VOICE", sub == 0, Modifier.weight(1f)) { sub = 0 }
+            SubTab(
+                if (VoiceState.unread > 0) "CHAT (${VoiceState.unread})" else "CHAT",
+                sub == 1, Modifier.weight(1f)
+            ) { sub = 1 }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (sub == 0) Page { RoomScreen(myColor) } else ChatPane()
+    }
+}
+
+@Composable
+private fun SubTab(label: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .padding(4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (on) Crimson else Color.Transparent)
+            .clickable { onClick() }
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (on) Color.White else Muted)
+    }
+}
+
+@Composable
+private fun ChatPane() {
+    var text by remember { mutableStateOf("") }
+    val msgs = VoiceState.chat
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp)
+    ) {
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            reverseLayout = true,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(msgs.asReversed(), key = { it.id }) { m -> ChatBubble(m) }
+            if (msgs.isEmpty()) {
+                item {
+                    Text(
+                        "No messages yet. Say hi! Chat is not saved. It disappears when everyone leaves.",
+                        color = Muted, fontSize = 13.sp,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.take(300) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                maxLines = 3,
+                placeholder = { Text("Message") }
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = {
+                    val t = text.trim()
+                    if (t.isNotEmpty()) {
+                        VoiceService.client?.sendChat(t)
+                        text = ""
+                    }
+                },
+                enabled = text.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = Crimson),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.height(54.dp)
+            ) { Text("SEND", fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+@Composable
+private fun ChatBubble(m: ChatMsg) {
+    val time = remember(m.ts) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(m.ts)) }
+    val c = AvatarColors[m.color.coerceIn(0, AvatarColors.size - 1)]
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = if (m.mine) Arrangement.End else Arrangement.Start
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth(0.82f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (m.mine) Color(0xFF5A1426) else Panel)
+                .border(1.dp, Edge, RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row {
+                Text(
+                    if (m.mine) "You" else m.name,
+                    color = c, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(time, color = Muted, fontSize = 11.sp)
+            }
+            Text(m.text, fontSize = 15.sp)
+        }
+    }
+}
+
+@Composable
+private fun ProfileScreen(
+    name: String,
+    onName: (String) -> Unit,
+    color: Int,
+    onColor: (Int) -> Unit,
+    prefs: android.content.SharedPreferences
+) {
+    val rooms = remember(VoiceState.inRoom) { prefs.getInt("joined", 0) }
+    val mins = remember(VoiceState.inRoom) { prefs.getLong("minutes", 0L) }
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(name.ifBlank { "Player" }, false, false, color, 64.dp)
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text(name.ifBlank { "Player" }, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                Text("This is how friends see you.", color = Muted, fontSize = 12.sp)
+            }
+        }
+    }
+    Card {
+        Text("USERNAME", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(
+            value = name, onValueChange = onName, singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            placeholder = { Text("What should friends call you?") }
+        )
+        Spacer(Modifier.height(14.dp))
+        Text("AVATAR COLOR", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (i in AvatarColors.indices) {
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(AvatarColors[i])
+                        .border(if (i == color) 3.dp else 0.dp, Color.White, CircleShape)
+                        .clickable { onColor(i) }
+                )
+            }
+        }
+    }
+    Card {
+        Text("YOUR STATS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("$rooms", fontSize = 26.sp, fontWeight = FontWeight.Black, color = Crimson)
+                Text("rooms joined", color = Muted, fontSize = 12.sp)
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (mins >= 60) "${mins / 60}h ${mins % 60}m" else "${mins}m",
+                    fontSize = 26.sp, fontWeight = FontWeight.Black, color = Crimson
+                )
+                Text("time in voice", color = Muted, fontSize = 12.sp)
+            }
+        }
+    }
+    Text(
+        "Your name and color are shown to friends in the room. They are saved on this phone only.",
+        color = Muted, fontSize = 12.sp
+    )
+}
+
+@Composable
+private fun PrefSwitch(
+    prefs: android.content.SharedPreferences,
+    key: String,
+    default: Boolean,
+    title: String,
+    desc: String,
+    onChanged: (Boolean) -> Unit = {}
+) {
+    var on by remember { mutableStateOf(prefs.getBoolean(key, default)) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Bold)
+            Text(desc, color = Muted, fontSize = 12.sp)
+        }
+        Switch(
+            checked = on,
+            onCheckedChange = {
+                on = it
+                prefs.edit().putBoolean(key, it).apply()
+                onChanged(it)
+            },
+            colors = SwitchDefaults.colors(checkedTrackColor = Crimson)
+        )
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    prefs: android.content.SharedPreferences,
+    onClearRecent: () -> Unit
+) {
+    val ctx = LocalContext.current
+    Card {
+        Text("IN A ROOM", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        PrefSwitch(
+            prefs, "sounds", true, "Join and leave sounds",
+            "A short beep when a friend joins or leaves."
+        ) { VoiceState.sounds = it }
+        Spacer(Modifier.height(14.dp))
+        PrefSwitch(
+            prefs, "join_muted", false, "Join with mic off",
+            "You start muted, so nobody hears you by accident."
+        )
+        Spacer(Modifier.height(14.dp))
+        PrefSwitch(
+            prefs, "ptt_default", false, "Push to talk by default",
+            "Friends hear you only while you hold the talk button."
+        )
+    }
+    Card {
+        Text("RECENT ROOMS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        PrefSwitch(
+            prefs, "keep_recent", true, "Remember recent rooms",
+            "Shows your last rooms on the Voice tab so you can rejoin fast."
+        ) { if (!it) onClearRecent() }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = onClearRecent,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) { Text("CLEAR RECENT ROOMS") }
+    }
+    Card {
+        Text("HOW TO USE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        for (t in listOf(
+            "1. Set your username on the Profile tab.",
+            "2. On the Voice tab tap CREATE ROOM, then INVITE FRIENDS.",
+            "3. Friends open HexVoice (or HexCast's Voice tab), type the code and tap JOIN.",
+            "4. Use the CHAT tab inside a room to send messages.",
+            "5. Use headphones so friends do not hear an echo.",
+            "6. You can leave this screen. The voice chat keeps running. Use the notification to mute or leave."
+        )) {
+            Text(t, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp))
+        }
+    }
+    Card {
+        Text("ABOUT", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text("HexVoice ${Updater.installedVersion(ctx)}", fontWeight = FontWeight.Bold)
+        val st = when (Updater.state) {
+            "checking" -> "Checking..."
+            "latest" -> "You have the latest version."
+            "failed" -> "Could not check. Try again later."
+            else -> ""
+        }
+        if (st.isNotEmpty()) Text(st, color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = { Updater.check(ctx, true) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) { Text("CHECK FOR UPDATES") }
+        TextButton(onClick = {
+            ctx.startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://github.com/${Updater.REPO}/blob/main/PRIVACY.md")
+                )
+            )
+        }) { Text("Privacy policy", color = Crimson) }
     }
 }
 
@@ -300,25 +702,25 @@ private fun Card(content: @Composable () -> Unit) {
 @Composable
 private fun HomeScreen(
     name: String,
-    onName: (String) -> Unit,
     code: String,
     onCode: (String) -> Unit,
     onCreate: () -> Unit,
     onJoin: () -> Unit,
     recent: List<String>,
     onRecent: (String) -> Unit,
-    sounds: Boolean,
-    onSounds: (Boolean) -> Unit
+    onDeleteRecent: (String) -> Unit,
+    onClearRecent: () -> Unit,
+    onGoProfile: () -> Unit
 ) {
-    Card {
-        Text("YOUR NAME", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
-        OutlinedTextField(
-            value = name, onValueChange = { onName(it.take(24)) },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            placeholder = { Text("What should friends call you?") }
+    Row(
+        Modifier.fillMaxWidth().clickable { onGoProfile() },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            if (name.isBlank()) "Joining as Player" else "Joining as $name",
+            color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f)
         )
+        Text("CHANGE", color = Crimson, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
     Box(
         Modifier
@@ -364,34 +766,31 @@ private fun HomeScreen(
     }
     if (recent.isNotEmpty()) {
         Card {
-            Text("RECENT ROOMS", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                for (r in recent) {
-                    OutlinedButton(
-                        onClick = { onRecent(r) },
-                        shape = RoundedCornerShape(12.dp)
-                    ) { Text(r, fontWeight = FontWeight.Bold) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "RECENT ROOMS", color = Muted, fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onClearRecent) {
+                    Text("CLEAR ALL", color = Crimson, fontSize = 12.sp)
                 }
             }
-        }
-    }
-    Card {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Join and leave sounds", fontWeight = FontWeight.Bold)
-                Text(
-                    "A short beep when a friend joins or leaves.",
-                    color = Muted, fontSize = 12.sp
-                )
+            for (r in recent) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(r, fontWeight = FontWeight.Black, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = { onRecent(r) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.height(36.dp)
+                    ) { Text("JOIN", fontSize = 12.sp) }
+                    TextButton(onClick = { onDeleteRecent(r) }) {
+                        Text("DELETE", color = Crimson, fontSize = 12.sp)
+                    }
+                }
             }
-            Switch(
-                checked = sounds, onCheckedChange = onSounds,
-                colors = SwitchDefaults.colors(checkedTrackColor = Crimson)
-            )
         }
     }
     val err = VoiceState.error
@@ -403,7 +802,7 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun RoomScreen() {
+private fun RoomScreen(myColor: Int) {
     val ctx = LocalContext.current
     Card {
         Text("ROOM CODE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -447,10 +846,10 @@ private fun RoomScreen() {
     Card {
         Text("IN THE ROOM", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(10.dp))
-        PersonRow("You", VoiceState.mySpeaking, VoiceState.myMuted, "", null)
+        PersonRow("You", VoiceState.mySpeaking, VoiceState.myMuted, "", null, myColor)
         for (p in VoiceState.peers) {
             Spacer(Modifier.height(12.dp))
-            PersonRow(p.name, p.speaking, p.muted, p.state, p)
+            PersonRow(p.name, p.speaking, p.muted, p.state, p, p.color)
         }
         if (VoiceState.peers.isEmpty()) {
             Spacer(Modifier.height(12.dp))
@@ -570,11 +969,11 @@ private val AvatarColors = listOf(
 )
 
 @Composable
-private fun Avatar(name: String, speaking: Boolean, muted: Boolean, dp: Dp = 46.dp) {
+private fun Avatar(name: String, speaking: Boolean, muted: Boolean, colorIdx: Int, dp: Dp = 46.dp) {
     val ring by animateColorAsState(
         if (speaking && !muted) Green else Color.Transparent, tween(150), label = "ring"
     )
-    val c = AvatarColors[(name.hashCode() and 0x7fffffff) % AvatarColors.size]
+    val c = AvatarColors[colorIdx.coerceIn(0, AvatarColors.size - 1)]
     Box(
         Modifier
             .size(dp + 8.dp)
@@ -597,11 +996,12 @@ private fun PersonRow(
     speaking: Boolean,
     muted: Boolean,
     state: String,
-    peer: PeerInfo?
+    peer: PeerInfo?,
+    colorIdx: Int
 ) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Avatar(name, speaking, muted)
+            Avatar(name, speaking, muted, colorIdx)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
